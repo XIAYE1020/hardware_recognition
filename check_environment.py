@@ -86,6 +86,8 @@ def check_optional_packages():
     
     for package_name, import_name in optional_packages:
         check_package(package_name, import_name)
+    
+    return True
 
 
 def check_tkinter():

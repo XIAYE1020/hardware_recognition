@@ -1,0 +1,603 @@
+"""
+主窗口模块
+基于Tkinter的五金配件识别系统GUI主界面
+两个独立标签页：图片检测 / 实时摄像头
+"""
+
+import os
+import sys
+import time
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from pathlib import Path
+from typing import Optional, List
+
+import numpy as np
+
+try:
+    from PIL import Image, ImageTk
+    PIL_AVAILABLE = True
+except ImportError:
+    PIL_AVAILABLE = False
+
+try:
+    import cv2
+    CV2_AVAILABLE = True
+except ImportError:
+    CV2_AVAILABLE = False
+
+from src.data.data_models import Detection, HardwarePart
+from src.utils.logger import Logger
+
+logger = Logger()
+
+SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
+CAMERA_REFRESH_MS = 30
+
+
+class MainWindow:
+    """主应用窗口 — 图片检测 / 实时摄像头 双标签页"""
+
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("五金配件识别系统")
+        self.root.geometry("1100x720")
+        self.root.minsize(800, 560)
+        self.root.configure(bg="#1a1a2e")
+
+        # 图片检测状态
+        self._current_image: Optional[np.ndarray] = None
+        self._current_image_path: Optional[str] = None
+        self._photo_image: Optional["ImageTk.PhotoImage"] = None
+        self._detecting = False
+
+        # 摄像头状态
+        self._camera: Optional["cv2.VideoCapture"] = None
+        self._camera_active = False
+        self._camera_after_id: Optional[str] = None
+        self._fps_counter = 0
+        self._fps_last_time = 0.0
+        self._fps_display = 0.0
+        self._camera_index = 0
+        self._cam_photo_image: Optional["ImageTk.PhotoImage"] = None
+
+        # 后端
+        self._detector = None
+        self._data_manager = None
+        self._parts_info: List[HardwarePart] = []
+
+        self._init_backend()
+        self._build_ui()
+        self._setup_drag_drop()
+
+    # ------------------------------------------------------------------
+    # 后端初始化
+    # ------------------------------------------------------------------
+
+    def _init_backend(self):
+        try:
+            from src.utils.config_loader import ConfigLoader
+            from src.models.yolo_detector import YOLODetector
+            from src.data.data_manager import DataManager
+
+            project_root = Path(__file__).parent.parent.parent
+            config_path = project_root / "data" / "config" / "config.json"
+            data_dir = project_root / "data"
+
+            loader = ConfigLoader(str(config_path))
+            config = loader.load_config()
+
+            model_name = config.get("model_config", {}).get("model_name", "yolov8n.pt")
+            model_path = project_root / "data" / "models" / model_name
+
+            self._detector = YOLODetector(str(model_path), config)
+            if not self._detector.load_model():
+                logger.warning("模型加载失败，检测功能不可用")
+                self._detector = None
+
+            self._data_manager = DataManager(str(data_dir))
+            try:
+                self._parts_info = self._data_manager.load_parts_info()
+            except Exception:
+                self._parts_info = []
+
+        except Exception as e:
+            logger.error(f"后端初始化失败: {e}")
+            self._detector = None
+            self._data_manager = None
+
+    # ------------------------------------------------------------------
+    # UI 构建
+    # ------------------------------------------------------------------
+
+    def _build_ui(self):
+        # ---- 顶部标题栏 ----
+        header = tk.Frame(self.root, bg="#16213e", height=48)
+        header.pack(side="top", fill="x")
+        header.pack_propagate(False)
+        tk.Label(
+            header, text="⚙  五金配件识别系统",
+            bg="#16213e", fg="#e0e0e0",
+            font=("Microsoft YaHei", 14, "bold"),
+        ).pack(side="left", padx=16, pady=10)
+
+        # ---- Notebook 标签页 ----
+        style = ttk.Style()
+        style.theme_use("default")
+        style.configure("Dark.TNotebook", background="#1a1a2e", borderwidth=0)
+        style.configure("Dark.TNotebook.Tab",
+                        background="#16213e", foreground="#aaaaaa",
+                        font=("Microsoft YaHei", 10), padding=[16, 6])
+        style.map("Dark.TNotebook.Tab",
+                  background=[("selected", "#0f3460")],
+                  foreground=[("selected", "#ffffff")])
+
+        self.notebook = ttk.Notebook(self.root, style="Dark.TNotebook")
+        self.notebook.pack(fill="both", expand=True, padx=8, pady=(4, 0))
+
+        # 标签页 1：图片检测
+        self._tab_image = tk.Frame(self.notebook, bg="#1a1a2e")
+        self.notebook.add(self._tab_image, text="📂  图片检测")
+
+        # 标签页 2：实时摄像头
+        self._tab_camera = tk.Frame(self.notebook, bg="#1a1a2e")
+        self.notebook.add(self._tab_camera, text="📷  实时摄像头")
+
+        self._build_image_tab(self._tab_image)
+        self._build_camera_tab(self._tab_camera)
+
+        # ---- 状态栏 ----
+        self.status_var = tk.StringVar(value="就绪 — 请上传图片或切换到摄像头标签页")
+        tk.Label(
+            self.root, textvariable=self.status_var,
+            bg="#0d0d1a", fg="#888888",
+            font=("Microsoft YaHei", 9),
+            anchor="w", padx=10, pady=4,
+        ).pack(side="bottom", fill="x")
+
+        if self._detector is None:
+            self._set_status("⚠  模型未加载，检测功能不可用。请确认模型文件存在。", warning=True)
+
+        # 切换标签页时停止摄像头
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+    # ---- 图片检测标签页 ----
+
+    def _build_image_tab(self, parent: tk.Frame):
+        # 工具栏
+        toolbar = tk.Frame(parent, bg="#16213e", height=46)
+        toolbar.pack(side="top", fill="x")
+        toolbar.pack_propagate(False)
+
+        btn_style = dict(bg="#0f3460", fg="#e0e0e0", relief="flat",
+                         font=("Microsoft YaHei", 10), padx=14, pady=5,
+                         cursor="hand2", activebackground="#1a5276",
+                         activeforeground="#ffffff")
+
+        upload_btn = tk.Button(toolbar, text="📂  上传图片",
+                               command=self._on_upload, **btn_style)
+        upload_btn.pack(side="left", padx=8, pady=6)
+
+        self.detect_btn = tk.Button(toolbar, text="▶  开始检测",
+                                    command=self._on_detect, **btn_style)
+        self.detect_btn.pack(side="left", padx=4, pady=6)
+        if self._detector is None:
+            self.detect_btn.config(state="disabled")
+
+        # 内容区：左图 + 右结果
+        content = tk.PanedWindow(parent, orient="horizontal", bg="#1a1a2e",
+                                 sashwidth=6, sashrelief="flat")
+        content.pack(fill="both", expand=True)
+
+        left = tk.Frame(content, bg="#1e1e2e")
+        content.add(left, minsize=400, stretch="always")
+        self._build_image_panel(left)
+
+        right = tk.Frame(content, bg="#2d2d3d")
+        content.add(right, minsize=300, stretch="always")
+        self._build_result_panel(right)
+
+    def _build_image_panel(self, parent: tk.Frame):
+        parent.rowconfigure(0, weight=1)
+        parent.columnconfigure(0, weight=1)
+
+        self.drop_hint = tk.Label(
+            parent,
+            text="📁\n\n拖拽图片到此处\n或点击「上传图片」按钮",
+            bg="#1e1e2e", fg="#555577",
+            font=("Microsoft YaHei", 13), justify="center",
+        )
+        self.drop_hint.grid(row=0, column=0, sticky="nsew")
+
+        self.image_canvas = tk.Canvas(parent, bg="#1e1e2e", highlightthickness=0)
+
+    def _build_result_panel(self, parent: tk.Frame):
+        from src.ui.result_viewer import ResultViewer
+        parent.rowconfigure(0, weight=1)
+        parent.columnconfigure(0, weight=1)
+        self.result_viewer = ResultViewer(parent, bg="#2d2d3d")
+        self.result_viewer.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
+
+    # ---- 实时摄像头标签页 ----
+
+    def _build_camera_tab(self, parent: tk.Frame):
+        # 工具栏
+        toolbar = tk.Frame(parent, bg="#16213e", height=46)
+        toolbar.pack(side="top", fill="x")
+        toolbar.pack_propagate(False)
+
+        btn_style = dict(bg="#0f3460", fg="#e0e0e0", relief="flat",
+                         font=("Microsoft YaHei", 10), padx=14, pady=5,
+                         cursor="hand2", activebackground="#1a5276",
+                         activeforeground="#ffffff")
+
+        self.camera_btn = tk.Button(toolbar, text="📷  开启摄像头",
+                                    command=self._on_toggle_camera, **btn_style)
+        self.camera_btn.pack(side="left", padx=8, pady=6)
+
+        # 摄像头选择
+        tk.Label(toolbar, text="摄像头:", bg="#16213e", fg="#aaaaaa",
+                 font=("Microsoft YaHei", 9)).pack(side="left", padx=(12, 2), pady=6)
+
+        camera_options = self._enumerate_cameras()
+        self._camera_index_var = tk.StringVar(
+            value=camera_options[0] if camera_options else "摄像头 0")
+        self.camera_combo = ttk.Combobox(
+            toolbar, textvariable=self._camera_index_var,
+            values=camera_options, state="readonly",
+            width=10, font=("Microsoft YaHei", 9),
+        )
+        self.camera_combo.pack(side="left", padx=4, pady=6)
+
+        # FPS 信息
+        self.camera_info_var = tk.StringVar(value="")
+        tk.Label(toolbar, textvariable=self.camera_info_var,
+                 bg="#16213e", fg="#44cc88",
+                 font=("Consolas", 10), padx=10).pack(side="left", padx=8)
+
+        # 摄像头画布
+        self.camera_canvas = tk.Canvas(parent, bg="#111122", highlightthickness=0)
+        self.camera_canvas.pack(fill="both", expand=True)
+
+        # 占位提示
+        self._cam_hint_id = self.camera_canvas.create_text(
+            320, 240,
+            text="📷\n\n点击「开启摄像头」开始实时检测",
+            fill="#555577", font=("Microsoft YaHei", 13),
+            justify="center",
+        )
+
+    # ------------------------------------------------------------------
+    # 拖拽支持（图片检测标签页）
+    # ------------------------------------------------------------------
+
+    def _setup_drag_drop(self):
+        try:
+            from tkinterdnd2 import DND_FILES
+            self._tab_image.drop_target_register(DND_FILES)
+            self._tab_image.dnd_bind("<<Drop>>", self._on_drop)
+            logger.info("拖拽功能已启用")
+        except Exception:
+            logger.info("tkinterdnd2 未安装，仅支持点击上传")
+
+    def _on_drop(self, event):
+        raw = event.data.strip()
+        if raw.startswith("{") and raw.endswith("}"):
+            raw = raw[1:-1]
+        path = raw.split()[0] if " " in raw else raw
+        self._load_image(path)
+
+    # ------------------------------------------------------------------
+    # 标签页切换
+    # ------------------------------------------------------------------
+
+    def _on_tab_changed(self, event):
+        """离开摄像头标签页时自动停止摄像头"""
+        selected = self.notebook.index(self.notebook.select())
+        if selected != 1 and self._camera_active:
+            self._stop_camera()
+
+    # ------------------------------------------------------------------
+    # 图片检测事件
+    # ------------------------------------------------------------------
+
+    def _on_upload(self):
+        filetypes = [
+            ("图片文件", "*.jpg *.jpeg *.png *.bmp *.tiff *.tif *.webp"),
+            ("所有文件", "*.*"),
+        ]
+        path = filedialog.askopenfilename(title="选择图片", filetypes=filetypes)
+        if path:
+            self._load_image(path)
+
+    def _on_detect(self):
+        if self._current_image is None:
+            messagebox.showwarning("提示", "请先上传图片")
+            return
+        if self._detector is None:
+            messagebox.showerror("错误", "模型未加载，无法进行检测")
+            return
+        if self._detecting:
+            return
+
+        self._detecting = True
+        self.detect_btn.config(state="disabled", text="检测中...")
+        self._set_status("正在检测，请稍候...")
+        threading.Thread(target=self._run_detection, daemon=True).start()
+
+    def _load_image(self, path: str):
+        path = str(path).strip()
+        ext = Path(path).suffix.lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            messagebox.showerror("格式不支持", f"不支持的图片格式: {ext}")
+            return
+        if not Path(path).exists():
+            messagebox.showerror("文件不存在", f"找不到文件: {path}")
+            return
+
+        try:
+            if CV2_AVAILABLE:
+                img = cv2.imread(path)
+                if img is None:
+                    raise ValueError("OpenCV 无法读取该图片")
+            else:
+                if not PIL_AVAILABLE:
+                    raise ImportError("需要安装 Pillow 或 OpenCV")
+                pil_img = Image.open(path).convert("RGB")
+                img = np.array(pil_img)[:, :, ::-1]
+
+            self._current_image = img
+            self._current_image_path = path
+            self._show_preview(img)
+            self.result_viewer.clear()
+            self._set_status(f"已加载: {Path(path).name}  ({img.shape[1]}×{img.shape[0]})")
+            if self._detector is not None:
+                self.detect_btn.config(state="normal")
+
+        except Exception as e:
+            logger.error(f"图片加载失败: {e}")
+            messagebox.showerror("加载失败", f"无法加载图片:\n{e}")
+
+    def _show_preview(self, image: np.ndarray):
+        if not PIL_AVAILABLE:
+            return
+
+        self.drop_hint.grid_remove()
+        self.image_canvas.grid(row=0, column=0, sticky="nsew")
+        self.image_canvas.master.rowconfigure(0, weight=1)
+        self.image_canvas.master.columnconfigure(0, weight=1)
+
+        self.root.update_idletasks()
+        cw = self.image_canvas.winfo_width() or 480
+        ch = self.image_canvas.winfo_height() or 400
+
+        h, w = image.shape[:2]
+        scale = min(cw / w, ch / h, 1.0)
+        nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+
+        rgb = image[:, :, ::-1] if CV2_AVAILABLE else image
+        pil_img = Image.fromarray(rgb).resize((nw, nh), Image.LANCZOS)
+        self._photo_image = ImageTk.PhotoImage(pil_img)
+
+        self.image_canvas.delete("all")
+        self.image_canvas.create_image(cw // 2, ch // 2, anchor="center",
+                                       image=self._photo_image)
+
+    def _run_detection(self):
+        try:
+            start = time.time()
+            detections = self._detector.detect(self._current_image)
+            elapsed_ms = (time.time() - start) * 1000
+
+            if self._data_manager and self._current_image_path:
+                try:
+                    model_info = self._detector.get_model_info()
+                    model_ver = Path(model_info.get("model_path", "unknown")).stem
+                    for det in detections:
+                        self._data_manager.save_detection_result(
+                            det, self._current_image_path, elapsed_ms, model_ver)
+                except Exception as e:
+                    logger.warning(f"保存检测结果失败: {e}")
+
+            self.root.after(0, self._on_detection_done, detections, elapsed_ms)
+
+        except Exception as e:
+            logger.error(f"检测失败: {e}")
+            self.root.after(0, self._on_detection_error, str(e))
+
+    def _on_detection_done(self, detections: List[Detection], elapsed_ms: float):
+        self._detecting = False
+        self.detect_btn.config(state="normal", text="▶  开始检测")
+        self._set_status(f"检测完成 — 发现 {len(detections)} 个配件，耗时 {elapsed_ms:.1f}ms")
+        self.result_viewer.show_results(
+            self._current_image, detections,
+            processing_time_ms=elapsed_ms, parts_info=self._parts_info)
+
+    def _on_detection_error(self, error_msg: str):
+        self._detecting = False
+        self.detect_btn.config(state="normal", text="▶  开始检测")
+        self._set_status(f"检测失败: {error_msg}", warning=True)
+        messagebox.showerror("检测失败", f"检测过程中发生错误:\n{error_msg}")
+
+    # ------------------------------------------------------------------
+    # 摄像头功能
+    # ------------------------------------------------------------------
+
+    def _enumerate_cameras(self, max_test: int = 5) -> list:
+        if not CV2_AVAILABLE:
+            return ["摄像头 0"]
+        available = []
+        for i in range(max_test):
+            cap = cv2.VideoCapture(i)
+            if cap.isOpened():
+                available.append(f"摄像头 {i}")
+                cap.release()
+        return available if available else ["摄像头 0"]
+
+    def _on_toggle_camera(self):
+        if self._camera_active:
+            self._stop_camera()
+        else:
+            self._start_camera()
+
+    def _start_camera(self):
+        if not CV2_AVAILABLE:
+            messagebox.showerror("错误", "未安装 OpenCV，无法使用摄像头功能")
+            return
+
+        selected = self._camera_index_var.get()
+        try:
+            self._camera_index = int(selected.split()[-1])
+        except (ValueError, IndexError):
+            self._camera_index = 0
+
+        cap = cv2.VideoCapture(self._camera_index)
+        if not cap.isOpened():
+            messagebox.showerror("错误", "无法打开摄像头，请检查设备连接")
+            return
+
+        self._camera = cap
+        self._camera_active = True
+        self._fps_counter = 0
+        self._fps_last_time = time.time()
+        self._fps_display = 0.0
+
+        self.camera_btn.config(text="⏹  关闭摄像头")
+        self.camera_combo.config(state="disabled")
+        self._set_status("摄像头已开启，实时检测中...")
+
+        # 清除占位提示
+        self.camera_canvas.delete(self._cam_hint_id)
+
+        self._schedule_camera_frame()
+
+    def _stop_camera(self):
+        self._camera_active = False
+
+        if self._camera_after_id is not None:
+            self.root.after_cancel(self._camera_after_id)
+            self._camera_after_id = None
+
+        if self._camera is not None:
+            self._camera.release()
+            self._camera = None
+
+        self.camera_btn.config(text="📷  开启摄像头")
+        self.camera_combo.config(state="readonly")
+        self.camera_info_var.set("")
+        self._set_status("摄像头已关闭")
+
+        # 恢复占位提示
+        self.camera_canvas.delete("all")
+        self._cam_hint_id = self.camera_canvas.create_text(
+            self.camera_canvas.winfo_width() // 2 or 320,
+            self.camera_canvas.winfo_height() // 2 or 240,
+            text="📷\n\n点击「开启摄像头」开始实时检测",
+            fill="#555577", font=("Microsoft YaHei", 13), justify="center",
+        )
+
+    def _schedule_camera_frame(self):
+        if self._camera_active:
+            self._camera_after_id = self.root.after(
+                CAMERA_REFRESH_MS, self._process_camera_frame)
+
+    def _process_camera_frame(self):
+        if not self._camera_active or self._camera is None:
+            return
+
+        ret, frame = self._camera.read()
+        if not ret:
+            logger.warning("摄像头读帧失败")
+            self._schedule_camera_frame()
+            return
+
+        detections: List[Detection] = []
+        frame_time_ms = 0.0
+        if self._detector is not None:
+            try:
+                t0 = time.time()
+                detections = self._detector.detect(frame)
+                frame_time_ms = (time.time() - t0) * 1000
+            except Exception as e:
+                logger.warning(f"摄像头帧检测失败: {e}")
+
+        # 计算 FPS
+        self._fps_counter += 1
+        now = time.time()
+        elapsed = now - self._fps_last_time
+        if elapsed >= 1.0:
+            self._fps_display = self._fps_counter / elapsed
+            self._fps_counter = 0
+            self._fps_last_time = now
+
+        self.camera_info_var.set(
+            f"FPS: {self._fps_display:.1f}  |  帧处理: {frame_time_ms:.1f}ms")
+
+        self._display_camera_frame(frame, detections, frame_time_ms)
+        self._schedule_camera_frame()
+
+    def _display_camera_frame(self, frame: np.ndarray,
+                               detections: List[Detection], frame_time_ms: float):
+        if not PIL_AVAILABLE:
+            return
+        try:
+            from src.ui.result_viewer import draw_detections_on_image
+            from PIL import ImageDraw, ImageFont
+
+            annotated = draw_detections_on_image(frame, detections, frame_time_ms)
+
+            draw = ImageDraw.Draw(annotated)
+            try:
+                fps_font = ImageFont.truetype("arial.ttf", 14)
+            except Exception:
+                fps_font = ImageFont.load_default()
+            draw.rectangle([4, 26, 130, 44], fill=(0, 0, 0))
+            draw.text((6, 27), f"FPS: {self._fps_display:.1f}",
+                      fill=(0, 255, 128), font=fps_font)
+
+            self.root.update_idletasks()
+            cw = self.camera_canvas.winfo_width() or 640
+            ch = self.camera_canvas.winfo_height() or 480
+
+            img_w, img_h = annotated.size
+            scale = min(cw / img_w, ch / img_h, 1.0)
+            nw = max(1, int(img_w * scale))
+            nh = max(1, int(img_h * scale))
+
+            resized = annotated.resize((nw, nh), Image.LANCZOS)
+            self._cam_photo_image = ImageTk.PhotoImage(resized)
+
+            self.camera_canvas.delete("all")
+            self.camera_canvas.create_image(
+                cw // 2, ch // 2, anchor="center", image=self._cam_photo_image)
+
+        except Exception as e:
+            logger.warning(f"摄像头帧渲染失败: {e}")
+
+    # ------------------------------------------------------------------
+    # 通用
+    # ------------------------------------------------------------------
+
+    def _set_status(self, message: str, warning: bool = False):
+        self.status_var.set(message)
+
+    def run(self):
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.mainloop()
+
+    def _on_close(self):
+        if self._camera_active:
+            self._stop_camera()
+        self.root.destroy()
+
+
+def launch():
+    try:
+        from tkinterdnd2 import TkinterDnD
+        root = TkinterDnD.Tk()
+    except ImportError:
+        root = tk.Tk()
+
+    app = MainWindow(root)
+    app.run()
