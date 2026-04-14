@@ -1,3 +1,84 @@
 {
-  "training_sessions": []
+  "training_sessions": [
+    {
+      "model_name": "yolov8n_custom_20260413_210054",
+      "dataset_size": 1,
+      "hyperparameters": {
+        "epochs": 100,
+        "batch_size": 8,
+        "learning_rate": 0.001,
+        "optimizer": "AdamW",
+        "device": "cuda"
+      },
+      "metrics": {
+        "metrics/precision(B)": 0.9252464301576555,
+        "metrics/recall(B)": 0.8582258329278734,
+        "metrics/mAP50(B)": 0.8920414807418755,
+        "metrics/mAP50-95(B)": 0.8193133427320647,
+        "fitness": 0.8193133427320647
+      },
+      "model_path": "d:\\Project\\GraduationProjectGz\\hardware_recognition\\data\\models\\yolov8n_custom_20260413_210054.pt",
+      "training_time": 2831
+    },
+    {
+      "model_name": "yolov8s_custom_20260413_232943",
+      "dataset_size": 1,
+      "hyperparameters": {
+        "epochs": 100,
+        "batch_size": 16,
+        "learning_rate": 0.001,
+        "optimizer": "AdamW",
+        "device": "cuda"
+      },
+      "metrics": {
+        "metrics/precision(B)": 0.9219194354471224,
+        "metrics/recall(B)": 0.8630006503736303,
+        "metrics/mAP50(B)": 0.9036427426017479,
+        "metrics/mAP50-95(B)": 0.8374647683505652,
+        "fitness": 0.8374647683505652
+      },
+      "model_path": "data\\models\\yolov8s_custom_20260413_232943.pt",
+      "training_time": 4159
+    },
+    {
+      "model_name": "yolov8s_custom_20260414_115324",
+      "dataset_size": 1,
+      "hyperparameters": {
+        "epochs": 100,
+        "batch_size": 8,
+        "learning_rate": 0.001,
+        "optimizer": "AdamW",
+        "device": "cuda"
+      },
+      "metrics": {
+        "metrics/precision(B)": 0.9152991212902822,
+        "metrics/recall(B)": 0.8646887364209377,
+        "metrics/mAP50(B)": 0.8955072951833045,
+        "metrics/mAP50-95(B)": 0.8194961894799891,
+        "fitness": 0.8194961894799891
+      },
+      "model_path": "data\\models\\yolov8s_custom_20260414_115324.pt",
+      "training_time": 4269
+    },
+    {
+      "model_name": "yolov8s_custom_20260414_145458",
+      "dataset_size": 1,
+      "hyperparameters": {
+        "epochs": 200,
+        "batch_size": 16,
+        "learning_rate": 0.001,
+        "optimizer": "AdamW",
+        "device": "cuda"
+      },
+      "metrics": {
+        "metrics/precision(B)": 0.9176916257968438,
+        "metrics/recall(B)": 0.8698251175749425,
+        "metrics/mAP50(B)": 0.8870877490411205,
+        "metrics/mAP50-95(B)": 0.8169274015791272,
+        "fitness": 0.8169274015791272
+      },
+      "model_path": "data\\models\\yolov8s_custom_20260414_145458.pt",
+      "training_time": 7406
+    }
+  ]
 }

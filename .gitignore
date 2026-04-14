@@ -31,6 +31,18 @@ data/models/*.pt
 data/models/*.pth
 data/models/*.onnx
 
+# YOLO 训练输出（体积大）
+runs/
+
+# 数据集图片和标注（体积大，通过 Roboflow 重新下载）
+data/datasets/train/
+data/datasets/val/
+data/datasets/test/
+
+# 预训练权重
+*.pt
+*.pth
+
 # 测试结果和临时文件
 .pytest_cache/
 .coverage

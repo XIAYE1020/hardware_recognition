@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../val/images
+test: ../test/images
+
+nc: 5
+names: ['eccentric_wheel', 'flat_washer', 'hex_nut', 'l_bracket', 'screw']
+
+roboflow:
+  workspace: xiayes-workspace
+  project: hardware_detection-zfwjn
+  version: 4
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/xiayes-workspace/hardware_detection-zfwjn/dataset/4

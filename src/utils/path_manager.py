@@ -76,12 +76,27 @@ class PathManager:
         获取模型文件路径
         
         Args:
-            model_name: 模型文件名
+            model_name: 模型路径或文件名。
+                - 含目录或 ``./`` / ``../``：相对项目根目录解析（如 ``./runs/.../best.pt``）。
+                - 仅文件名（如 ``active_model.pt``）：默认在 ``data/models/`` 下。
             
         Returns:
             模型文件路径
         """
-        return self.models_dir / model_name
+        raw = (model_name or "").strip()
+        if not raw:
+            return (self.models_dir / "yolov8n.pt").resolve()
+        p = Path(raw)
+        if p.is_absolute():
+            return p.resolve()
+        # 先按「项目根目录相对路径」解析（覆盖 Ultralytics 默认 runs/、根目录 yolov8n.pt 等）
+        candidate = (self.project_root / p).resolve()
+        if candidate.exists():
+            return candidate
+        # 仅文件名时约定放在 data/models/
+        if len(p.parts) == 1:
+            return (self.models_dir / p.name).resolve()
+        return candidate
     
     def get_log_file(self, log_name: str) -> Path:
         """
@@ -99,6 +114,7 @@ class PathManager:
         """创建所有必需的目录"""
         dirs_to_create = [
             self.data_dir,
+            self.data_dir / "yolo_train",
             self.config_dir,
             self.models_dir,
             self.datasets_dir,
