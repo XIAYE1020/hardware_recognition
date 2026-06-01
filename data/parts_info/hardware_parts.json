@@ -11,7 +11,7 @@
     {
       "id": 1,
       "name": "十字槽螺丝",
-      "category": "cross_screw",
+      "category": "screw",
       "specification": "M6×20mm，十字槽",
       "description": "十字槽圆头螺丝，常用于家具组装",
       "image_path": "data/reference_images/cross_screw.jpg"

@@ -55,11 +55,19 @@ def main() -> int:
         config_data = loader.load_config()
         app_logger.info(f"配置文件加载成功: {config_path}")
 
-        model_name = loader.model_config.get("model_name", "yolov8n.pt")
+        model_cfg = loader.model_config
+        model_name = (
+            model_cfg.get("model_path")
+            or model_cfg.get("pretrained_model")
+            or model_cfg.get("model_name")
+            or "yolov8s.pt"
+        )
+        resolved_model_path = pm.get_model_file(model_name)
         class_names = loader.class_names
-        conf_threshold = loader.model_config.get("confidence_threshold", 0.5)
+        conf_threshold = model_cfg.get("confidence_threshold", 0.5)
 
         print(f"✅ 模型配置: {model_name}")
+        print(f"✅ 实际模型路径: {resolved_model_path}")
         print(f"✅ 支持的配件类别: {', '.join(class_names)}")
         print(f"✅ 置信度阈值: {conf_threshold}")
     except FileNotFoundError as e:

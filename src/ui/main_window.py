@@ -80,6 +80,7 @@ class MainWindow:
             from src.utils.config_loader import ConfigLoader
             from src.models.yolo_detector import YOLODetector
             from src.data.data_manager import DataManager
+            from src.utils.path_manager import PathManager
 
             project_root = Path(__file__).parent.parent.parent
             config_path = project_root / "data" / "config" / "config.json"
@@ -88,8 +89,14 @@ class MainWindow:
             loader = ConfigLoader(str(config_path))
             config = loader.load_config()
 
-            model_name = config.get("model_config", {}).get("model_name", "yolov8n.pt")
-            model_path = project_root / "data" / "models" / model_name
+            model_cfg = config.get("model_config", {})
+            model_ref = (
+                model_cfg.get("model_path")
+                or model_cfg.get("pretrained_model")
+                or model_cfg.get("model_name")
+                or "yolov8s.pt"
+            )
+            model_path = PathManager().get_model_file(model_ref)
 
             self._detector = YOLODetector(str(model_path), config)
             if not self._detector.load_model():
@@ -185,6 +192,11 @@ class MainWindow:
         if self._detector is None:
             self.detect_btn.config(state="disabled")
 
+        self.download_btn = tk.Button(toolbar, text="💾  保存结果",
+                                      command=self._on_download, **btn_style)
+        self.download_btn.pack(side="left", padx=4, pady=6)
+        self.download_btn.config(state="disabled")  # 初始禁用，检测完成后启用
+
         # 内容区：左图 + 右结果
         content = tk.PanedWindow(parent, orient="horizontal", bg="#1a1a2e",
                                  sashwidth=6, sashrelief="flat")
@@ -256,9 +268,19 @@ class MainWindow:
                  bg="#16213e", fg="#44cc88",
                  font=("Consolas", 10), padx=10).pack(side="left", padx=8)
 
-        # 摄像头画布
-        self.camera_canvas = tk.Canvas(parent, bg="#111122", highlightthickness=0)
-        self.camera_canvas.pack(fill="both", expand=True)
+        # 主内容区：左画面 + 右侧边栏
+        body = tk.PanedWindow(parent, orient="horizontal", bg="#1a1a2e",
+                              sashwidth=5, sashrelief="flat")
+        body.pack(fill="both", expand=True)
+
+        # 左：摄像头画布
+        cam_frame = tk.Frame(body, bg="#111122")
+        body.add(cam_frame, minsize=400, stretch="always")
+        cam_frame.rowconfigure(0, weight=1)
+        cam_frame.columnconfigure(0, weight=1)
+
+        self.camera_canvas = tk.Canvas(cam_frame, bg="#111122", highlightthickness=0)
+        self.camera_canvas.grid(row=0, column=0, sticky="nsew")
 
         # 占位提示
         self._cam_hint_id = self.camera_canvas.create_text(
@@ -267,6 +289,216 @@ class MainWindow:
             fill="#555577", font=("Microsoft YaHei", 13),
             justify="center",
         )
+
+        # 右：侧边栏
+        sidebar = tk.Frame(body, bg="#1e1e2e", width=220)
+        body.add(sidebar, minsize=200, stretch="never")
+        self._build_camera_sidebar(sidebar)
+
+    def _build_camera_sidebar(self, parent: tk.Frame):
+        """构建摄像头侧边栏：实时配件种类/数量 + 可点击查看安装说明"""
+        parent.columnconfigure(0, weight=1)
+
+        # 标题
+        tk.Label(
+            parent, text="检测到的配件",
+            bg="#1e1e2e", fg="#cccccc",
+            font=("Microsoft YaHei", 11, "bold"),
+            anchor="w", padx=10, pady=8,
+        ).pack(fill="x")
+
+        ttk.Separator(parent, orient="horizontal").pack(fill="x", padx=8)
+
+        # 滚动区域（配件列表）
+        container = tk.Frame(parent, bg="#1e1e2e")
+        container.pack(fill="both", expand=True, pady=4)
+
+        canvas = tk.Canvas(container, bg="#1e1e2e", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        self._sidebar_inner = tk.Frame(canvas, bg="#1e1e2e")
+        self._sidebar_window = canvas.create_window(
+            (0, 0), window=self._sidebar_inner, anchor="nw")
+
+        def _on_frame_configure(e):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _on_canvas_configure(e):
+            canvas.itemconfig(self._sidebar_window, width=e.width)
+
+        self._sidebar_inner.bind("<Configure>", _on_frame_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+
+        # 底部提示
+        self._sidebar_hint = tk.Label(
+            parent,
+            text="点击配件名称\n查看安装说明",
+            bg="#1e1e2e", fg="#444466",
+            font=("Microsoft YaHei", 9),
+            justify="center", pady=8,
+        )
+        self._sidebar_hint.pack(side="bottom", fill="x")
+
+    def _update_camera_sidebar(self, detections: List[Detection]):
+        """每帧更新侧边栏：统计各类别数量，生成可点击按钮"""
+        # 统计
+        counts: dict = {}
+        for det in detections:
+            counts[det.class_name] = counts.get(det.class_name, 0) + 1
+
+        # 清空旧内容
+        for w in self._sidebar_inner.winfo_children():
+            w.destroy()
+
+        if not counts:
+            tk.Label(
+                self._sidebar_inner,
+                text="画面中暂无配件",
+                bg="#1e1e2e", fg="#555577",
+                font=("Microsoft YaHei", 10),
+                pady=20,
+            ).pack(fill="x")
+            self._sidebar_hint.config(fg="#444466")
+            return
+
+        self._sidebar_hint.config(fg="#666688")
+
+        for category, count in sorted(counts.items()):
+            part = next(
+                (p for p in self._parts_info if p.category == category), None)
+            display_name = part.name if part else category
+
+            row = tk.Frame(self._sidebar_inner, bg="#252535", pady=1)
+            row.pack(fill="x", padx=6, pady=3)
+            row.columnconfigure(0, weight=1)
+
+            # 配件名按钮（可点击）
+            btn = tk.Button(
+                row,
+                text=f"  {display_name}",
+                bg="#252535", fg="#88aaff",
+                font=("Microsoft YaHei", 10),
+                relief="flat", anchor="w",
+                cursor="hand2",
+                activebackground="#2e2e4e",
+                activeforeground="#aaccff",
+                command=lambda p=part, c=category: self._show_install_guide(p, c),
+            )
+            btn.grid(row=0, column=0, sticky="ew", padx=(4, 0))
+
+            # 数量徽章
+            tk.Label(
+                row,
+                text=f"×{count}",
+                bg="#0f3460", fg="#e0e0e0",
+                font=("Consolas", 10, "bold"),
+                padx=6, pady=2,
+            ).grid(row=0, column=1, padx=4)
+
+    def _show_install_guide(self, part: Optional["HardwarePart"], category: str):
+        """弹出安装说明窗口"""
+        win = tk.Toplevel(self.root)
+        win.title("安装说明")
+        win.geometry("480x360")
+        win.resizable(False, False)
+        win.configure(bg="#1e1e2e")
+        win.grab_set()  # 模态
+
+        if part:
+            title = part.name
+            lines = [
+                ("规格", part.specification),
+                ("说明", part.description),
+            ]
+            image_path = part.image_path
+        else:
+            title = category
+            lines = [("说明", "暂无详细信息")]
+            image_path = None
+
+        # 标题
+        tk.Label(
+            win, text=title,
+            bg="#1e1e2e", fg="#ffffff",
+            font=("Microsoft YaHei", 13, "bold"),
+            pady=12,
+        ).pack(fill="x", padx=16)
+
+        ttk.Separator(win, orient="horizontal").pack(fill="x", padx=16)
+
+        # 主内容区：左侧图片 + 右侧文字
+        body = tk.Frame(win, bg="#1e1e2e")
+        body.pack(fill="both", expand=True, padx=16, pady=10)
+
+        # 左侧：参考图片
+        img_frame = tk.Frame(body, bg="#2a2a3e", width=150, height=150)
+        img_frame.pack(side="left", padx=(0, 12), fill="y")
+        img_frame.pack_propagate(False)
+
+        # 尝试加载并显示图片
+        if image_path and PIL_AVAILABLE:
+            try:
+                # 获取项目根目录
+                project_root = Path(__file__).parent.parent.parent
+                full_path = project_root / image_path
+
+                if full_path.exists():
+                    pil_img = Image.open(full_path)
+                    # 缩放到合适大小
+                    pil_img.thumbnail((140, 140), Image.LANCZOS)
+                    photo = ImageTk.PhotoImage(pil_img)
+
+                    img_label = tk.Label(img_frame, image=photo, bg="#2a2a3e")
+                    img_label.image = photo  # 保持引用
+                    img_label.pack(expand=True)
+                else:
+                    tk.Label(
+                        img_frame, text="暂无图片",
+                        bg="#2a2a3e", fg="#555577",
+                        font=("Microsoft YaHei", 9),
+                    ).pack(expand=True)
+            except Exception as e:
+                logger.warning(f"加载参考图片失败: {e}")
+                tk.Label(
+                    img_frame, text="图片加载失败",
+                    bg="#2a2a3e", fg="#555577",
+                    font=("Microsoft YaHei", 9),
+                ).pack(expand=True)
+        else:
+            tk.Label(
+                img_frame, text="暂无图片",
+                bg="#2a2a3e", fg="#555577",
+                font=("Microsoft YaHei", 9),
+            ).pack(expand=True)
+
+        # 右侧：文字信息
+        info_frame = tk.Frame(body, bg="#1e1e2e")
+        info_frame.pack(side="left", fill="both", expand=True)
+
+        for label, value in lines:
+            row = tk.Frame(info_frame, bg="#1e1e2e")
+            row.pack(fill="x", pady=4)
+            tk.Label(row, text=f"{label}：",
+                     bg="#1e1e2e", fg="#888888",
+                     font=("Microsoft YaHei", 10),
+                     width=5, anchor="nw").pack(side="left")
+            tk.Label(row, text=value,
+                     bg="#1e1e2e", fg="#dddddd",
+                     font=("Microsoft YaHei", 10),
+                     wraplength=260, justify="left", anchor="nw").pack(side="left", fill="x")
+
+        tk.Button(
+            win, text="关闭",
+            bg="#0f3460", fg="#e0e0e0",
+            font=("Microsoft YaHei", 10),
+            relief="flat", padx=20, pady=6,
+            cursor="hand2",
+            command=win.destroy,
+        ).pack(pady=(0, 14))
 
     # ------------------------------------------------------------------
     # 拖拽支持（图片检测标签页）
@@ -413,12 +645,61 @@ class MainWindow:
         self.result_viewer.show_results(
             self._current_image, detections,
             processing_time_ms=elapsed_ms, parts_info=self._parts_info)
+        # 检测完成后启用下载按钮
+        if detections:
+            self.download_btn.config(state="normal")
 
     def _on_detection_error(self, error_msg: str):
         self._detecting = False
         self.detect_btn.config(state="normal", text="▶  开始检测")
         self._set_status(f"检测失败: {error_msg}", warning=True)
         messagebox.showerror("检测失败", f"检测过程中发生错误:\n{error_msg}")
+
+    def _on_download(self):
+        """保存带检测框的识别结果图片"""
+        annotated_img = self.result_viewer.get_annotated_image()
+        if annotated_img is None:
+            messagebox.showwarning("提示", "暂无识别结果可保存，请先进行检测")
+            return
+
+        # 生成默认文件名
+        from datetime import datetime
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_name = f"detection_result_{timestamp}.png"
+
+        # 弹出保存对话框
+        filetypes = [
+            ("PNG 图片", "*.png"),
+            ("JPEG 图片", "*.jpg"),
+            ("所有文件", "*.*"),
+        ]
+        save_path = filedialog.asksaveasfilename(
+            title="保存识别结果图片",
+            initialfile=default_name,
+            filetypes=filetypes,
+            defaultextension=".png",
+        )
+
+        if not save_path:
+            return  # 用户取消
+
+        try:
+            # 根据扩展名选择格式
+            ext = Path(save_path).suffix.lower()
+            if ext in [".jpg", ".jpeg"]:
+                # JPEG 不支持透明通道，确保 RGB 模式
+                if annotated_img.mode == "RGBA":
+                    annotated_img = annotated_img.convert("RGB")
+                annotated_img.save(save_path, "JPEG", quality=95)
+            else:
+                annotated_img.save(save_path, "PNG")
+
+            self._set_status(f"已保存: {Path(save_path).name}")
+            logger.info(f"识别结果图片已保存: {save_path}")
+
+        except Exception as e:
+            logger.error(f"保存图片失败: {e}")
+            messagebox.showerror("保存失败", f"无法保存图片:\n{e}")
 
     # ------------------------------------------------------------------
     # 摄像头功能
@@ -534,6 +815,7 @@ class MainWindow:
         self.camera_info_var.set(
             f"FPS: {self._fps_display:.1f}  |  帧处理: {frame_time_ms:.1f}ms")
 
+        self._update_camera_sidebar(detections)
         self._display_camera_frame(frame, detections, frame_time_ms)
         self._schedule_camera_frame()
 

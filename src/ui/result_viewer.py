@@ -127,6 +127,7 @@ class ResultViewer(tk.Frame):
     def __init__(self, parent: tk.Widget, **kwargs):
         super().__init__(parent, **kwargs)
         self._annotated_photo: Optional["ImageTk.PhotoImage"] = None
+        self._annotated_image: Optional["Image.Image"] = None  # 保存带检测框的原始PIL图片
         self._build_ui()
 
     # ------------------------------------------------------------------
@@ -150,7 +151,7 @@ class ResultViewer(tk.Frame):
         # 右侧：结果面板
         right_frame = tk.Frame(self, bg="#2d2d2d")
         right_frame.grid(row=0, column=1, sticky="nsew")
-        right_frame.rowconfigure(1, weight=1)
+        right_frame.rowconfigure(2, weight=1)  # Treeview占据剩余空间
         right_frame.columnconfigure(0, weight=1)
 
         # 统计信息标签
@@ -166,6 +167,26 @@ class ResultViewer(tk.Frame):
         )
         self.stats_label.grid(row=0, column=0, sticky="ew")
 
+        # 类别统计区域
+        self.category_stats_frame = tk.Frame(right_frame, bg="#252525")
+        self.category_stats_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=4, pady=(4, 2))
+        self.category_stats_frame.columnconfigure(0, weight=1)
+
+        self.category_stats_label = tk.Label(
+            self.category_stats_frame,
+            text="类别统计",
+            bg="#252525",
+            fg="#aaaaaa",
+            font=("Microsoft YaHei", 9, "bold"),
+            anchor="w",
+            padx=8,
+            pady=4,
+        )
+        self.category_stats_label.pack(fill="x")
+
+        self.category_counts_inner = tk.Frame(self.category_stats_frame, bg="#252525")
+        self.category_counts_inner.pack(fill="x", padx=4, pady=2)
+
         # Treeview 结果列表
         cols = ("序号", "类别", "置信度", "位置")
         self.tree = ttk.Treeview(right_frame, columns=cols, show="headings", height=15)
@@ -175,11 +196,11 @@ class ResultViewer(tk.Frame):
         self.tree.column("类别", width=110, anchor="w")
         self.tree.column("置信度", width=70, anchor="center")
         self.tree.column("位置", width=130, anchor="w")
-        self.tree.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+        self.tree.grid(row=2, column=0, sticky="nsew", padx=4, pady=4)
 
         scrollbar = ttk.Scrollbar(right_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
-        scrollbar.grid(row=1, column=1, sticky="ns", pady=4)
+        scrollbar.grid(row=2, column=1, sticky="ns", pady=4)
 
         # 配件详情
         self.detail_label = tk.Label(
@@ -194,7 +215,7 @@ class ResultViewer(tk.Frame):
             padx=8,
             pady=4,
         )
-        self.detail_label.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.detail_label.grid(row=3, column=0, columnspan=2, sticky="ew")
 
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self._detections: List[Detection] = []
@@ -229,6 +250,7 @@ class ResultViewer(tk.Frame):
         # 绘制检测框
         try:
             annotated = draw_detections_on_image(image, detections, processing_time_ms)
+            self._annotated_image = annotated  # 保存带检测框的原始图片
             self._display_image(annotated)
         except Exception as e:
             logger.error(f"绘制检测框失败: {e}")
@@ -236,14 +258,28 @@ class ResultViewer(tk.Frame):
         # 更新结果列表
         self._update_tree(detections, processing_time_ms)
 
+    def get_annotated_image(self) -> Optional["Image.Image"]:
+        """
+        获取带检测框的原始PIL图片，用于保存。
+
+        Returns:
+            PIL Image 或 None（如果没有检测结果）
+        """
+        return self._annotated_image
+
     def clear(self):
         """清空结果显示"""
         self.canvas.delete("all")
         self._annotated_photo = None
+        self._annotated_image = None  # 清空保存的图片
         for item in self.tree.get_children():
             self.tree.delete(item)
         self.stats_label.config(text="暂无检测结果")
         self.detail_label.config(text="")
+        # 清空类别统计
+        for w in self.category_counts_inner.winfo_children():
+            w.destroy()
+        self.category_stats_frame.grid_remove()
 
     # ------------------------------------------------------------------
     # 内部方法
@@ -287,6 +323,57 @@ class ResultViewer(tk.Frame):
         count = len(detections)
         time_str = f"  |  处理时间: {processing_time_ms:.1f}ms" if processing_time_ms > 0 else ""
         self.stats_label.config(text=f"检测到 {count} 个配件{time_str}")
+
+        # 更新类别统计
+        self._update_category_stats(detections)
+
+    def _update_category_stats(self, detections: List[Detection]):
+        """更新每个类别的数量统计显示"""
+        # 清空旧的统计内容
+        for w in self.category_counts_inner.winfo_children():
+            w.destroy()
+
+        if not detections:
+            self.category_stats_frame.grid_remove()
+            return
+
+        self.category_stats_frame.grid()
+
+        # 统计各类别数量
+        counts: dict = {}
+        for det in detections:
+            counts[det.class_name] = counts.get(det.class_name, 0) + 1
+
+        # 显示每个类别的统计（按数量降序）
+        for category, cnt in sorted(counts.items(), key=lambda x: -x[1]):
+            row = tk.Frame(self.category_counts_inner, bg="#2a2a2a", pady=1)
+            row.pack(fill="x", pady=1)
+            row.columnconfigure(0, weight=1)
+
+            # 获取类别对应的显示名称
+            part = self._parts_map.get(category)
+            display_name = part.name if part else category
+
+            # 类别名称标签
+            tk.Label(
+                row,
+                text=f"  {display_name}",
+                bg="#2a2a2a",
+                fg="#88aaff",
+                font=("Microsoft YaHei", 9),
+                anchor="w",
+            ).grid(row=0, column=0, sticky="ew", padx=(4, 0))
+
+            # 数量徽章
+            tk.Label(
+                row,
+                text=f"×{cnt}",
+                bg="#0f3460",
+                fg="#e0e0e0",
+                font=("Consolas", 9, "bold"),
+                padx=6,
+                pady=1,
+            ).grid(row=0, column=1, padx=4)
 
     def _on_tree_select(self, event):
         """点击结果列表时显示配件详情"""

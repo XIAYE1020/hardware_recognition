@@ -106,8 +106,14 @@ class HardwareRecognitionSystem:
                 self._parts_info = []
 
             # 4. 初始化检测器（不立即加载模型）
-            model_name = self._config.get("model_config", {}).get("model_name", "yolov8n.pt")
-            model_path = str(self.path_manager.get_model_file(model_name))
+            model_cfg = self._config.get("model_config", {})
+            model_ref = (
+                model_cfg.get("model_path")
+                or model_cfg.get("pretrained_model")
+                or model_cfg.get("model_name")
+                or "yolov8s.pt"
+            )
+            model_path = str(self.path_manager.get_model_file(model_ref))
             self._detector = YOLODetector(model_path, self._config)
             self.logger.info(f"检测器初始化成功，模型路径: {model_path}")
 

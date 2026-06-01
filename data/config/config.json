@@ -1,17 +1,18 @@
 {
   "model_config": {
-    "model_name": "yolov8n.pt",
+    "pretrained_model": "yolov8s.pt",
+    "model_path": "data/models/yolov8s_custom_20260420_151017.pt",
     "input_size": [640, 640],
-    "confidence_threshold": 0.5,
-    "iou_threshold": 0.45,
+    "confidence_threshold": 0.6,
+    "iou_threshold": 0.3,
     "max_detections": 100
   },
   "class_names": [
-    "hex_nut",
-    "cross_screw",
+    "eccentric_wheel",
     "flat_washer",
+    "hex_nut",
     "l_bracket",
-    "eccentric_wheel"
+    "screw"
   ],
   "data_augmentation": {
     "rotation_range": 30,
@@ -20,8 +21,8 @@
     "horizontal_flip": true
   },
   "training_config": {
-    "epochs": 100,
-    "batch_size": 8,
+    "epochs": 200,
+    "batch_size": 16,
     "learning_rate": 0.001,
     "optimizer": "AdamW",
     "scheduler": "CosineAnnealingLR",

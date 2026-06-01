@@ -13,126 +13,83 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 def test_config_loader():
     """测试配置加载器"""
-    print("测试配置加载器...")
-    try:
-        from src.utils.config_loader import config
-        
-        # 加载配置
-        config_data = config.load_config()
-        print(f"✅ 配置加载成功，包含 {len(config_data)} 个主要配置项")
-        
-        # 测试获取特定配置
-        model_config = config.model_config
-        print(f"✅ 模型配置: {model_config['model_name']}")
-        
-        class_names = config.class_names
-        print(f"✅ 类别数量: {len(class_names)}")
-        
-        return True
-    except Exception as e:
-        print(f"❌ 配置加载器测试失败: {e}")
-        return False
+    from src.utils.config_loader import config
+
+    config_data = config.load_config()
+    assert isinstance(config_data, dict)
+    assert len(config_data) > 0
+
+    model_config = config.model_config
+    assert isinstance(model_config, dict)
+    assert (
+        "model_path" in model_config
+        or "pretrained_model" in model_config
+        or "model_name" in model_config
+    )
+
+    class_names = config.class_names
+    assert isinstance(class_names, list)
+    assert len(class_names) > 0
 
 
 def test_logger():
     """测试日志记录器"""
-    print("\n测试日志记录器...")
-    try:
-        from src.utils.logger import logger
-        
-        # 测试各种日志级别
-        logger.info("这是一条测试信息")
-        logger.warning("这是一条测试警告")
-        logger.debug("这是一条测试调试信息")
-        
-        print("✅ 日志记录器工作正常")
-        return True
-    except Exception as e:
-        print(f"❌ 日志记录器测试失败: {e}")
-        return False
+    from src.utils.logger import logger
+
+    logger.info("这是一条测试信息")
+    logger.warning("这是一条测试警告")
+    logger.debug("这是一条测试调试信息")
+
+    assert logger is not None
 
 
 def test_path_manager():
     """测试路径管理器"""
-    print("\n测试路径管理器...")
-    try:
-        from src.utils.path_manager import path_manager
-        
-        # 测试路径获取
-        config_file = path_manager.get_config_file()
-        parts_file = path_manager.get_parts_info_file()
-        
-        print(f"✅ 配置文件路径: {config_file}")
-        print(f"✅ 配件信息文件路径: {parts_file}")
-        
-        # 验证文件是否存在
-        if config_file.exists():
-            print("✅ 配置文件存在")
-        else:
-            print("❌ 配置文件不存在")
-            
-        if parts_file.exists():
-            print("✅ 配件信息文件存在")
-        else:
-            print("❌ 配件信息文件不存在")
-        
-        return True
-    except Exception as e:
-        print(f"❌ 路径管理器测试失败: {e}")
-        return False
+    from src.utils.path_manager import path_manager
+
+    config_file = path_manager.get_config_file()
+    parts_file = path_manager.get_parts_info_file()
+    assert config_file.exists(), f"配置文件不存在: {config_file}"
+    assert parts_file.exists(), f"配件信息文件不存在: {parts_file}"
 
 
 def test_core_imports():
     """测试核心库导入"""
-    print("\n测试核心库导入...")
-    try:
-        import cv2
-        import numpy as np
-        import torch
-        from ultralytics import YOLO
-        import pandas as pd
-        import matplotlib.pyplot as plt
-        
-        print("✅ OpenCV版本:", cv2.__version__)
-        print("✅ NumPy版本:", np.__version__)
-        print("✅ PyTorch版本:", torch.__version__)
-        print("✅ Pandas版本:", pd.__version__)
-        print("✅ Matplotlib版本:", plt.matplotlib.__version__)
-        
-        return True
-    except Exception as e:
-        print(f"❌ 核心库导入失败: {e}")
-        return False
+    import cv2
+    import numpy as np
+    import torch
+    from ultralytics import YOLO
+    import pandas as pd
+    import matplotlib.pyplot as plt
+
+    assert cv2.__version__
+    assert np.__version__
+    assert torch.__version__
+    assert pd.__version__
+    assert plt.matplotlib.__version__
+    assert YOLO is not None
 
 
 def test_data_files():
     """测试数据文件"""
-    print("\n测试数据文件...")
-    try:
-        import json
-        import pandas as pd
-        
-        # 测试配置文件
-        config_path = Path("data/config/config.json")
-        with open(config_path, 'r', encoding='utf-8') as f:
-            config_data = json.load(f)
-        print(f"✅ 配置文件包含 {len(config_data)} 个配置项")
-        
-        # 测试配件信息文件
-        parts_path = Path("data/parts_info/hardware_parts.json")
-        with open(parts_path, 'r', encoding='utf-8') as f:
-            parts_data = json.load(f)
-        print(f"✅ 配件信息文件包含 {len(parts_data['parts'])} 个配件")
-        
-        # 测试CSV文件
-        csv_path = Path("data/results/detection_results.csv")
-        df = pd.read_csv(csv_path)
-        print(f"✅ 检测结果CSV文件包含 {len(df.columns)} 列")
-        
-        return True
-    except Exception as e:
-        print(f"❌ 数据文件测试失败: {e}")
-        return False
+    import json
+    import pandas as pd
+
+    config_path = Path("data/config/config.json")
+    with open(config_path, "r", encoding="utf-8") as f:
+        config_data = json.load(f)
+    assert isinstance(config_data, dict)
+    assert len(config_data) > 0
+
+    parts_path = Path("data/parts_info/hardware_parts.json")
+    with open(parts_path, "r", encoding="utf-8") as f:
+        parts_data = json.load(f)
+    assert "parts" in parts_data
+    assert len(parts_data["parts"]) > 0
+
+    csv_path = Path("data/results/detection_results.csv")
+    df = pd.read_csv(csv_path)
+    assert len(df.columns) > 0
 
 
 def main():
